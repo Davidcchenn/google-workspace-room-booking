@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en"><head><base target="_top"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+*{box-sizing:border-box} body{margin:0;background:#f3f6f4;color:#18352e;font:16px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:4vh auto;padding:24px} h1{font:600 clamp(32px,6vw,48px)/1.15 Georgia,serif;margin:0 0 25px}
+form{display:flex;gap:16px;flex-wrap:wrap} label{display:grid;gap:4px;font-weight:600;flex:1;min-width:145px}
+input,select,button{font:inherit;padding:9px;border:1px solid #98aaa2;border-radius:6px;background:white;color:inherit}
+button{cursor:pointer;font-weight:600} button:disabled{opacity:.6;cursor:default} #slots{padding:0;list-style:none}
+li{display:flex;align-items:center;gap:12px;min-height:54px;border-bottom:1px solid #ccd8d2}
+li time{font-variant-numeric:tabular-nums;min-width:7em} li span{flex:1} .primary{background:#175b49;color:white}
+#message{min-height:1.5em} small{color:#52675e}</style>
+<title>Room booking</title></head><body><main>
+<h1>Room booking</h1><form onsubmit="return false"><label>Room<select id="room"></select></label>
+<label>Date<input type="date" id="day"></label></form><small id="zone"></small>
+<p id="message" role="status" aria-live="polite">Loading rooms…</p><ul id="slots"></ul></main>
+<script>
+const el = id => document.getElementById(id);
+const call = (name, ...args) => new Promise((resolve, reject) => {
+  google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)[name](...args);
+});
+const minutes = 30 * 60000;
+const dateKey = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+const time = t => new Date(t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+let revision = 0;
+function freeze(value) { el('room').disabled=value; el('day').disabled=value; }
+function message(value) { el('message').textContent=value; }
+async function load(notice='') {
+  const current = ++revision;
+  el('slots').replaceChildren();
+  if (!el('day').value || !el('day').validity.valid) { message('Choose a date within 60 days.'); return; }
+  message('Loading schedule…');
+  const room = el('room').value;
+  const first = new Date(el('day').value+'T08:00:00').getTime();
+  // Align UTC slot keys even in time zones with quarter-hour offsets.
+  const aligned = Math.ceil(first / minutes) * minutes;
+  const starts = Array.from({length:20}, (_,i) => aligned+i*minutes);
+  try {
+    const states = await call('getAvailability', room, starts);
+    if (current!==revision) return;
+    states.forEach((state,i) => {
+      const row=document.createElement('li'), clock=document.createElement('time'), label=document.createElement('span');
+      clock.textContent=time(starts[i]); label.textContent=({free:'Available',busy:'Busy',mine:'Your booking',pending:'Pending confirmation',closed:'Unavailable'})[state];
+      row.append(clock,label);
+      const actions=state==='free'?['book']:state==='mine'?['cancel']:state==='pending'?['book','cancel']:[];
+      for (const action of actions) {
+        const button=document.createElement('button');
+        button.textContent=action==='cancel'?'Cancel':state==='pending'?'Retry':'Book';
+        if(action==='book') button.className='primary';
+        button.setAttribute('aria-label',button.textContent+' '+clock.textContent);
+        button.onclick=()=>change(room,starts[i],action);
+        row.append(button);
+      }
+      el('slots').append(row);
+    });
+    message(notice);
+  } catch(e) { if(current===revision) message(e.message); }
+}
+async function change(room,start,action) {
+  freeze(true);
+  el('slots').querySelectorAll('button').forEach(b=>b.disabled=true);
+  message(action==='book'?'Booking…':'Cancelling…');
+  let result;
+  try { result=await call('changeBooking',room,start,action); }
+  catch(e) { result=e.message; }
+  try { await load(result); } finally { freeze(false); }
+}
+async function init() {
+  freeze(true);
+  const now=new Date(), end=new Date(now); end.setDate(now.getDate()+60);
+  el('day').min=el('day').value=dateKey(now); el('day').max=dateKey(end);
+  el('zone').textContent='Times shown in '+Intl.DateTimeFormat().resolvedOptions().timeZone+' · 30 minutes per booking';
+  try {
+    const rooms=await call('getRooms');
+    for(const room of rooms) el('room').add(new Option(room.name,room.id));
+    el('room').onchange=el('day').onchange=()=>load();
+    await load(); freeze(false);
+  } catch(e) { message(e.message); }
+}
+init();
+</script></body></html>
